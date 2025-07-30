@@ -39,7 +39,7 @@ export default defineConfig({
 
   // Build configuration
   build: {
-    outDir: "dist",
+    outDir: "../dist/app",
     sourcemap: true,
     target: "esnext",
     minify: "esbuild",

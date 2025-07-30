@@ -1,3 +1,10 @@
+import {
+  UploadResponse,
+  StatusResponse,
+  JobStatus,
+  ProcessedResult,
+  ProgressInfo,
+} from "./types";
 import Fastify, {
   FastifyInstance,
   FastifyRequest,
@@ -11,37 +18,18 @@ import { promises as fs } from "fs";
 import { v4 as uuidv4 } from "uuid";
 import { pipeline } from "stream/promises";
 import { createWriteStream } from "fs";
+import { checkProgress$, uploadFile$ } from "./file-processing-service";
+import { settings } from "./settings";
 
 // Types
-interface ProcessedResult {
-  filename: string;
-  processedAt: string;
-  fileSize: number;
-  data: Record<string, any>[];
-  metadata: {
-    originalFile: string;
-    processingDuration: number;
-    recordCount: number;
-  };
-}
 
 interface Job {
   id: string;
   filename: string;
   filePath: string;
   status: JobStatus;
-  progress: number;
+  progress: ProgressInfo;
   createdAt: Date;
-  completedAt?: Date;
-  result: ProcessedResult | null;
-  error: string | null;
-}
-
-enum JobStatus {
-  PENDING = "pending",
-  PROCESSING = "processing",
-  COMPLETED = "completed",
-  FAILED = "failed",
 }
 
 interface UploadBody {
@@ -108,67 +96,6 @@ const allowedMimeTypes = new Set([
   "image/gif",
 ]);
 
-// Simulate external API processing
-const processFileWithExternalAPI = async (
-  filePath: string,
-  originalName: string
-): Promise<ProcessedResult> => {
-  return new Promise((resolve, reject) => {
-    const processingTime = Math.random() * 8000 + 2000;
-
-    setTimeout(async () => {
-      try {
-        const fileStats = await fs.stat(filePath);
-
-        const mockApiResponse: ProcessedResult = {
-          filename: originalName,
-          processedAt: new Date().toISOString(),
-          fileSize: fileStats.size,
-          data: [
-            {
-              id: 1,
-              name: "Sample Data 1",
-              value: Math.random() * 100,
-              timestamp: new Date().toISOString(),
-              category: "A",
-            },
-            {
-              id: 2,
-              name: "Sample Data 2",
-              value: Math.random() * 100,
-              timestamp: new Date().toISOString(),
-              category: "B",
-            },
-            {
-              id: 3,
-              name: "Sample Data 3",
-              value: Math.random() * 100,
-              timestamp: new Date().toISOString(),
-              category: "C",
-            },
-          ],
-          metadata: {
-            originalFile: originalName,
-            processingDuration: processingTime,
-            recordCount: 3,
-          },
-        };
-
-        // Simulate occasional failures (10% chance)
-        if (Math.random() < 0.1) {
-          throw new Error("Random API processing failure - please retry");
-        }
-
-        resolve(mockApiResponse);
-      } catch (error) {
-        reject(
-          error instanceof Error ? error : new Error("Unknown processing error")
-        );
-      }
-    }, processingTime);
-  });
-};
-
 // Process job function
 const processJob = async (jobId: string): Promise<void> => {
   const job = jobs.get(jobId);
@@ -180,33 +107,10 @@ const processJob = async (jobId: string): Promise<void> => {
   console.log(`🔄 Starting processing for job ${jobId} (${job.filename})`);
 
   try {
-    job.status = JobStatus.PROCESSING;
-    job.progress = 10;
-
-    const progressInterval = setInterval(() => {
-      if (job.status === JobStatus.PROCESSING && job.progress < 90) {
-        job.progress += Math.random() * 20;
-        job.progress = Math.min(job.progress, 90);
-      }
-    }, 1000);
-
-    const result = await processFileWithExternalAPI(job.filePath, job.filename);
-
-    clearInterval(progressInterval);
-
-    job.status = JobStatus.COMPLETED;
-    job.progress = 100;
-    job.result = result;
-    job.completedAt = new Date();
-
-    console.log(`✅ Job ${jobId} completed successfully`);
+    job.status = "processing";
+    const result = await uploadFile$(job.filePath);
   } catch (error) {
-    console.error(`❌ Job ${jobId} failed:`, error);
-
-    job.status = JobStatus.FAILED;
-    job.error =
-      error instanceof Error ? error.message : "Unknown error occurred";
-    job.progress = 0;
+    console.error(`Error processning job ${jobId}:`, error);
   }
 };
 
@@ -271,12 +175,17 @@ const createServer = async (): Promise<FastifyInstance> => {
     },
   });
 
+  fastify.register(fastifyStatic, {
+    root: path.join(__dirname, "app"),
+    prefix: "/", // optional: default '/'
+  });
+
   // Add schemas for better validation and documentation
   const jobStatusSchema = {
     type: "object",
     properties: {
       jobId: { type: "string" },
-      status: { type: "string", enum: Object.values(JobStatus) },
+      status: { type: "string" },
       progress: { type: "number", minimum: 0, maximum: 100 },
       filename: { type: "string" },
       createdAt: { type: "string" },
@@ -354,24 +263,22 @@ const createServer = async (): Promise<FastifyInstance> => {
       const filePath = path.join(UPLOAD_DIR, uniqueFilename);
 
       // Save file
-      await pipeline(data.file, createWriteStream(filePath));
+      const file = await pipeline(data.file, createWriteStream(filePath));
 
       // Create job
       const job: Job = {
         id: jobId,
         filename: data.filename,
         filePath: filePath,
-        status: JobStatus.PENDING,
-        progress: 0,
+        status: "processing",
         createdAt: new Date(),
-        result: null,
-        error: null,
+        progress: { status: "processing" },
       };
 
       jobs.set(jobId, job);
 
       // Start processing asynchronously
-      processJob(jobId).catch((error) => {
+      await processJob(jobId).catch((error) => {
         fastify.log.error(
           `Failed to start processing for job ${jobId}:`,
           error
@@ -380,11 +287,12 @@ const createServer = async (): Promise<FastifyInstance> => {
 
       fastify.log.info(`📤 File uploaded: ${data.filename} (Job: ${jobId})`);
 
-      return reply.code(201).send({
+      const response: UploadResponse = {
         jobId,
         message: "File uploaded successfully, processing started",
         filename: data.filename,
-      });
+      };
+      return reply.code(201).send(response);
     } catch (error) {
       fastify.log.error("Upload error:", error);
       return reply.code(500).send({ error: "Upload failed" });
@@ -400,6 +308,10 @@ const createServer = async (): Promise<FastifyInstance> => {
           type: "object",
           properties: {
             jobId: { type: "string" },
+            status: { type: "string" },
+            filename: { type: "string" },
+            createdAt: { type: "string" },
+            progress: { type: "object" },
           },
           required: ["jobId"],
         },
@@ -414,64 +326,24 @@ const createServer = async (): Promise<FastifyInstance> => {
         },
       },
     },
+
     async (request, reply) => {
       const { jobId } = request.params;
+      try {
+        const job = jobs.get(jobId);
+        if (!job) {
+          return reply.code(404).send({ error: "Job not found" });
+        }
 
-      const job = jobs.get(jobId);
-      if (!job) {
-        return reply.code(404).send({ error: "Job not found" });
+        const response: StatusResponse = await getStatusUpdate$(jobId);
+        return reply.code(201).send(response);
+      } catch (error) {
+        fastify.log.error(
+          `Failed to start processing for job ${jobId}:`,
+          error
+        );
+        return reply.code(500).send({ error: "Status check failed" });
       }
-
-      return {
-        jobId: job.id,
-        status: job.status,
-        progress: Math.round(job.progress),
-        filename: job.filename,
-        createdAt: job.createdAt.toISOString(),
-        error: job.error,
-      };
-    }
-  );
-
-  // Get job results
-  fastify.get<{ Params: JobParams }>(
-    "/api/results/:jobId",
-    {
-      schema: {
-        params: {
-          type: "object",
-          properties: {
-            jobId: { type: "string" },
-          },
-          required: ["jobId"],
-        },
-      },
-    },
-    async (request, reply) => {
-      const { jobId } = request.params;
-
-      const job = jobs.get(jobId);
-      if (!job) {
-        return reply.code(404).send({ error: "Job not found" });
-      }
-
-      if (job.status !== JobStatus.COMPLETED) {
-        return reply
-          .code(400)
-          .send({ error: `Job not completed yet (Status: ${job.status})` });
-      }
-
-      if (!job.result) {
-        return reply.code(500).send({ error: "No results available" });
-      }
-
-      return {
-        jobId: job.id,
-        filename: job.filename,
-        data: job.result.data,
-        metadata: job.result.metadata,
-        completedAt: job.completedAt?.toISOString(),
-      };
     }
   );
 
@@ -481,10 +353,12 @@ const createServer = async (): Promise<FastifyInstance> => {
       id: job.id,
       filename: job.filename,
       status: job.status,
-      progress: Math.round(job.progress),
       createdAt: job.createdAt.toISOString(),
-      completedAt: job.completedAt?.toISOString(),
-      error: job.error,
+      completedAt:
+        job.progress.status === "completed"
+          ? job.progress.completedAt
+          : undefined,
+      error: job.progress.status === "failed" ? job.progress.error : undefined,
     }));
 
     // Sort by creation date (newest first)
@@ -497,12 +371,9 @@ const createServer = async (): Promise<FastifyInstance> => {
       jobs: allJobs,
       total: allJobs.length,
       byStatus: {
-        pending: allJobs.filter((j) => j.status === JobStatus.PENDING).length,
-        processing: allJobs.filter((j) => j.status === JobStatus.PROCESSING)
-          .length,
-        completed: allJobs.filter((j) => j.status === JobStatus.COMPLETED)
-          .length,
-        failed: allJobs.filter((j) => j.status === JobStatus.FAILED).length,
+        processing: allJobs.filter((j) => j.status === "processing").length,
+        completed: allJobs.filter((j) => j.status === "completed").length,
+        failed: allJobs.filter((j) => j.status === "failed").length,
       },
     };
   });
@@ -561,14 +432,20 @@ const createServer = async (): Promise<FastifyInstance> => {
     });
   });
 
-  // 404 handler
-  fastify.setNotFoundHandler((request, reply) => {
-    return reply.code(404).send({
-      error: "Route not found",
-      path: request.url,
-      method: request.method,
+  if (settings.isDev) {
+    // 404 handler
+    fastify.setNotFoundHandler((request, reply) => {
+      return reply.code(404).send({
+        error: "Route not found",
+        path: request.url,
+        method: request.method,
+      });
     });
-  });
+  } else {
+    fastify.setNotFoundHandler((request, reply) => {
+      reply.sendFile("index.html"); // serving build/index.html
+    });
+  }
 
   return fastify;
 };
@@ -592,6 +469,7 @@ const startServer = async (): Promise<void> => {
     console.log(`📊 Health check: http://${HOST}:${PORT}/api/health`);
     console.log(`🔧 Debug endpoint: http://${HOST}:${PORT}/api/jobs`);
     console.log(`🌍 Environment: ${process.env.NODE_ENV || "development"}`);
+    console.log("Settingd: " + JSON.stringify(settings, null, 2));
     console.log(`⚡ Framework: Fastify (much faster than Express!)`);
   } catch (error) {
     console.error("❌ Failed to start server:", error);
@@ -622,3 +500,23 @@ process.on("unhandledRejection", (reason, promise) => {
 
 // Start the server
 startServer();
+async function getStatusUpdate$(jobId: string) {
+  const job = jobs.get(jobId);
+
+  if (!job) {
+    throw new Error(`No Job for id ${jobId}`);
+  }
+
+  const progressinfo = await checkProgress$(job.id);
+  job.status = progressinfo.status;
+  job.progress = progressinfo;
+
+  const response: StatusResponse = {
+    jobId: job.id,
+    status: job.status,
+    filename: job.filename,
+    createdAt: job.createdAt.toISOString(),
+    progress: job.progress,
+  };
+  return response;
+}
