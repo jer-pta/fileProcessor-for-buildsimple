@@ -1,15 +1,5 @@
-import {
-  UploadResponse,
-  StatusResponse,
-  JobStatus,
-  ProcessedResult,
-  ProgressInfo,
-} from "./types";
-import Fastify, {
-  FastifyInstance,
-  FastifyRequest,
-  FastifyReply,
-} from "fastify";
+import { JobStatus, ProcessedResult, ProgressInfo } from "./sharedTypesypes";
+import Fastify, { FastifyInstance } from "fastify";
 import fastifyMultipart from "@fastify/multipart";
 import fastifyCors from "@fastify/cors";
 import fastifyStatic from "@fastify/static";
@@ -18,12 +8,18 @@ import { promises as fs } from "fs";
 import { v4 as uuidv4 } from "uuid";
 import { pipeline } from "stream/promises";
 import { createWriteStream } from "fs";
-import { checkProgress$, uploadFile$ } from "./file-processing-service";
-import { settings } from "./settings";
+import {
+  checkProgress$,
+  deleteExecution,
+  uploadFile$,
+} from "./file-processing-service";
+import { initLogger, logger } from "./logger";
+import { env, pipelineSettings } from "./settings";
+import { UploadResponse, StatusResponse } from "./sharedTypesypes";
 
 // Types
 
-interface Job {
+export interface Job {
   id: string;
   filename: string;
   filePath: string;
@@ -108,7 +104,7 @@ const processJob = async (jobId: string): Promise<void> => {
 
   try {
     job.status = "processing";
-    const result = await uploadFile$(job.filePath);
+    const result = await uploadFile$(job);
   } catch (error) {
     console.error(`Error processning job ${jobId}:`, error);
   }
@@ -158,6 +154,8 @@ const createServer = async (): Promise<FastifyInstance> => {
     bodyLimit: MAX_FILE_SIZE,
     maxParamLength: 100,
   });
+
+  initLogger(fastify.log);
 
   // Register plugins
   await fastify.register(fastifyCors, {
@@ -279,13 +277,10 @@ const createServer = async (): Promise<FastifyInstance> => {
 
       // Start processing asynchronously
       await processJob(jobId).catch((error) => {
-        fastify.log.error(
-          `Failed to start processing for job ${jobId}:`,
-          error
-        );
+        logger().error(`Failed to start processing for job ${jobId}:`, error);
       });
 
-      fastify.log.info(`📤 File uploaded: ${data.filename} (Job: ${jobId})`);
+      logger().info(`📤 File uploaded: ${data.filename} (Job: ${jobId})`);
 
       const response: UploadResponse = {
         jobId,
@@ -294,7 +289,7 @@ const createServer = async (): Promise<FastifyInstance> => {
       };
       return reply.code(201).send(response);
     } catch (error) {
-      fastify.log.error("Upload error:", error);
+      logger().error("Upload error:", error);
       return reply.code(500).send({ error: "Upload failed" });
     }
   });
@@ -336,12 +331,11 @@ const createServer = async (): Promise<FastifyInstance> => {
         }
 
         const response: StatusResponse = await getStatusUpdate$(jobId);
+        if (response.status === "completed") await deleteExecution(jobId);
         return reply.code(201).send(response);
       } catch (error) {
-        fastify.log.error(
-          `Failed to start processing for job ${jobId}:`,
-          error
-        );
+        console.error(error);
+        logger().error(`Failed to start processing for job ${jobId}:`, error);
         return reply.code(500).send({ error: "Status check failed" });
       }
     }
@@ -354,10 +348,6 @@ const createServer = async (): Promise<FastifyInstance> => {
       filename: job.filename,
       status: job.status,
       createdAt: job.createdAt.toISOString(),
-      completedAt:
-        job.progress.status === "completed"
-          ? job.progress.completedAt
-          : undefined,
       error: job.progress.status === "failed" ? job.progress.error : undefined,
     }));
 
@@ -405,21 +395,21 @@ const createServer = async (): Promise<FastifyInstance> => {
         try {
           await fs.unlink(job.filePath);
         } catch (error) {
-          fastify.log.warn(`Could not delete file ${job.filePath}:`, error);
+          logger().warn(`Could not delete file ${job.filePath}:`, error);
         }
       }
 
       // Remove from memory
       jobs.delete(jobId);
 
-      fastify.log.info(`🗑️ Job ${jobId} deleted`);
+      logger().info(`🗑️ Job ${jobId} deleted`);
       return { message: "Job deleted successfully" };
     }
   );
 
   // Global error handler
   fastify.setErrorHandler<ApiErrorResponse>((error, request, reply) => {
-    fastify.log.error("❌ API Error:", error);
+    logger().error("❌ API Error:", error);
 
     const statusCode = error.statusCode || 500;
     const message =
@@ -432,7 +422,7 @@ const createServer = async (): Promise<FastifyInstance> => {
     });
   });
 
-  if (settings.isDev) {
+  if (env.isDev) {
     // 404 handler
     fastify.setNotFoundHandler((request, reply) => {
       return reply.code(404).send({
@@ -469,7 +459,9 @@ const startServer = async (): Promise<void> => {
     console.log(`📊 Health check: http://${HOST}:${PORT}/api/health`);
     console.log(`🔧 Debug endpoint: http://${HOST}:${PORT}/api/jobs`);
     console.log(`🌍 Environment: ${process.env.NODE_ENV || "development"}`);
-    console.log("Settingd: " + JSON.stringify(settings, null, 2));
+    console.log(
+      "Settingd: " + JSON.stringify({ ...pipelineSettings }, null, 2)
+    );
     console.log(`⚡ Framework: Fastify (much faster than Express!)`);
   } catch (error) {
     console.error("❌ Failed to start server:", error);

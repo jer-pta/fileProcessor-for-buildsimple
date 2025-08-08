@@ -8,17 +8,26 @@ import {
   Loader2,
 } from "lucide-react";
 import { GlobslState } from "./globalState";
-import { FileObject } from "./frontendTypes";
+import { FileObject } from "./types";
 import { utils, writeFile } from "xlsx-js-style";
 import { useEvent } from "./eventBus";
 
+const allowedFileTypes = [
+  "pdf",
+  ".txt",
+  ".tiff",
+  ".jpeg",
+  ".png",
+  ".eml",
+  ".xml",
+];
 // Main Component
 const FileProcessorApp: React.FC = () => {
   const [files, setFiles] = useState<FileObject[]>([]);
-  const [processing /*, setProcessing */] = useState<boolean>(false);
   const [state] = useState(() => new GlobslState());
+  const [isDragging, setIsDragging] = useState(false);
 
-  ["JobSucceeded", "JobFailed"].forEach((event) =>
+  ["JobSucceeded", "JobFailed", "JobRunning"].forEach((event) =>
     useEvent(event, () => setFiles([...files]))
   );
 
@@ -26,22 +35,33 @@ const FileProcessorApp: React.FC = () => {
   const handleFileUpload = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
       const selectedFiles = Array.from(event.target.files || []);
-      const fileObjects: FileObject[] = selectedFiles.map((file) => ({
-        id: Math.random().toString(36).substr(2, 9),
-        file,
-        name: file.name,
-      }));
-
-      setFiles((prev) => [...prev, ...fileObjects]);
-
-      // Upload each file
-      fileObjects.forEach((fo) => state.dataService.uploadFile$(fo));
+      uploadFiles(selectedFiles);
 
       // Reset input value to allow uploading same file again
       event.target.value = "";
     },
     []
   );
+
+  function uploadFiles(selectedFiles: File[]) {
+    const fileTypeRegex = new RegExp(
+      "\\.(" + allowedFileTypes.map((t) => t.replace(".", "")).join("|") + ")$",
+      "i"
+    );
+    const allowedFiles = selectedFiles.filter((f) =>
+      fileTypeRegex.test(f.name)
+    );
+    const fileObjects: FileObject[] = allowedFiles.map((file) => ({
+      id: Math.random().toString(36).substr(2, 9),
+      file,
+      name: file.name,
+    }));
+
+    setFiles((prev) => [...prev, ...fileObjects]);
+
+    // Upload each file
+    fileObjects.forEach((fo) => state.dataService.uploadFile$(fo));
+  }
 
   // Remove file
   const removeFile = useCallback((id: string) => {
@@ -50,34 +70,56 @@ const FileProcessorApp: React.FC = () => {
 
   // Process all files
 
-  // Download results as CSV
-  const downloadResults = useCallback((files: FileObject[]): void => {
-    const columnNamesSet = new Set<string>();
-    files.forEach((file) => {
-      Object.keys(file.result ?? {}).forEach((key: string) =>
-        columnNamesSet.add(key)
-      );
-    });
-    const columnNames = [...columnNamesSet];
-    const headerRow = columnNames.map((name) => ({
-      v: name,
-      t: "s",
-      s: { font: { bold: true }, fill: { bgColor: { rgb: "DBDBDC" } } },
-    }));
-    const dataRows = files.map((file) => toRow(file, columnNames));
+  // Download results as Excel
+  const downloadResults = useCallback(
+    (files: FileObject[], withFileName = false): void => {
+      // STEP 1: Create a new workbook
+      const workBook = utils.book_new();
 
-    const wb = utils.book_new();
+      const sheetsAndColumnNamesDict: Record<string, Set<string>> = {};
+      files.forEach((file) => {
+        const result = file.result ?? {};
+        Object.keys(result).forEach((key: string) => {
+          const columns = sheetsAndColumnNamesDict[key] ?? new Set();
+          sheetsAndColumnNamesDict[key] = columns;
+          const currentColumns = Object.keys(result[key]?.entities ?? {});
+          currentColumns.forEach((column) => columns.add(column));
+        });
+      });
+      const sheetNames = Object.keys(sheetsAndColumnNamesDict);
+      sheetNames.forEach((sheetName) => {
+        const prefix = sheetName + "_";
+        const nomrmalizeColumnName = (cn: string) =>
+          cn.startsWith(prefix) ? cn.slice(prefix.length) : cn;
+        const dataColumnNames = [...sheetsAndColumnNamesDict[sheetName]];
+        const columnNames = (
+          withFileName ? ["fileName", ...dataColumnNames] : dataColumnNames
+        ).map(nomrmalizeColumnName);
+        const headerRow = columnNames.map((name) => ({
+          v: name,
+          t: "s",
+          s: { font: { bold: true }, fill: { fgColor: { rgb: "B0C4DE" } } },
+        }));
+        const dataRows = files.map((file) =>
+          toRow(file, sheetName, dataColumnNames, withFileName)
+        );
+        // STEP 2: Create data rows and styles
+        let rows = [headerRow, ...dataRows];
 
-    // STEP 2: Create data rows and styles
-    let row = [headerRow, ...dataRows];
+        // STEP 3: Create worksheet with rows; Add worksheet to workbook
+        const workSheet = utils.aoa_to_sheet(rows);
+        utils.book_append_sheet(workBook, workSheet, sheetName);
+      });
 
-    // STEP 3: Create worksheet with rows; Add worksheet to workbook
-    const ws = utils.aoa_to_sheet([row]);
-    utils.book_append_sheet(wb, ws, "extrahierte Daten");
-
-    // STEP 4: Write Excel file to browser
-    writeFile(wb, "extraction-reslts.xlsx");
-  }, []);
+      // STEP 4: Write Excel file to browser
+      const prefix =
+        !withFileName && files.length === 1
+          ? files[0].name.replace(".", "_") + "-"
+          : "";
+      writeFile(workBook, prefix + "extraction-results.xlsx");
+    },
+    []
+  );
 
   const getStatusIcon = (status: FileObject["status"]): JSX.Element => {
     switch (status ?? "ready") {
@@ -99,25 +141,46 @@ const FileProcessorApp: React.FC = () => {
   const getStatusText = (file: FileObject): string => {
     switch (file.status ?? "ready") {
       case "ready":
-        return "Ready to process";
+        return " Bereit zur Verarbeitung.";
       // case 'uploading': return 'Uploading...';
       case "processing":
-        return `Processing...`;
+        return `Datei wird verarbeitet...`;
       case "completed":
-        return "Completed";
+        return "Abgeschlossen";
       case "failed":
         return file.error || "Error";
       default:
         return "Unknown";
     }
   };
+  const handleDrop = (e: {
+    preventDefault: () => void;
+    dataTransfer: { files: Iterable<File> | ArrayLike<File> };
+  }) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const droppedFiles = Array.from(e.dataTransfer.files) as File[];
+    uploadFiles(droppedFiles);
+  };
+
+  const handleDragOver = (e: { preventDefault: () => void }) => {
+    e.preventDefault();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = () => {
+    setIsDragging(false);
+  };
 
   const completedFiles = files.filter((f) => f.status === "completed");
 
-  const readyFilesCount = files.filter((f) => !f.status).length;
+  const processingFilesCount = files.filter(
+    (f) => !f.status || f.status === "processing"
+  ).length;
   const completedFilesCount = completedFiles.length;
 
-  const areFilesCompleted = !completedFilesCount;
+  const areFilesCompleted = !!completedFilesCount;
+  const isProcessing = !!processingFilesCount;
 
   return (
     <div className="max-w-4xl mx-auto p-6 bg-white min-h-screen">
@@ -126,17 +189,29 @@ const FileProcessorApp: React.FC = () => {
           File Processor
         </h1>
         <p className="text-gray-600">
-          Upload files, process them via API, and download results as CSV
+          Dateien hochladen, per API verarbeiten und die Ergebnisse als Excel
+          herunterladen{" "}
         </p>
       </div>
 
       {/* File Upload Area */}
-      <div className="mb-8">
-        <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center hover:border-gray-400 transition-colors">
-          <Upload className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-          <label htmlFor="file-upload" className="cursor-pointer">
+      <label htmlFor="file-upload" className="cursor-pointer">
+        <div
+          className="mb-8"
+          onDrop={handleDrop}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          style={{
+            backgroundColor: isDragging ? "Gainsboro " : "transparent",
+          }}
+        >
+          <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 nrd-center hover:border-gray-400 transition-colors">
+            <Upload
+              className="w-12 h-12 nrd-gray-400 mx-auto mb-4"
+              style={{ stroke: "darkgray" }}
+            />
             <span className="text-lg font-medium text-gray-700">
-              Click to upload files
+              Klicken Sie zum Hochladen von Dateien
             </span>
             <input
               id="file-upload"
@@ -144,14 +219,14 @@ const FileProcessorApp: React.FC = () => {
               multiple
               className="hidden"
               onChange={handleFileUpload}
-              accept=".pdf,.doc,.docx,.txt,.csv,.xlsx,.xls"
+              accept={allowedFileTypes.join(" ")}
             />
-          </label>
-          <p className="text-sm text-gray-500 mt-2">
-            Select multiple files to process
-          </p>
+            <p className="text-sm text-gray-500 mt-2">
+              Sie können mehrere Dateien zur Verarbeitung auswählen
+            </p>
+          </div>
         </div>
-      </div>
+      </label>
 
       {/* File List */}
       {files.length > 0 && (
@@ -160,7 +235,7 @@ const FileProcessorApp: React.FC = () => {
             Files ({files.length})
             {areFilesCompleted && (
               <span className="ml-2 text-sm text-green-600">
-                {completedFilesCount} completed
+                {completedFilesCount} Dateien abgeschlossen
               </span>
             )}
           </h2>
@@ -177,36 +252,44 @@ const FileProcessorApp: React.FC = () => {
                       {file.name}
                     </p>
                     <p className="text-sm text-gray-500">
-                      {getStatusText(file)}
+                      {getStatusText(file)}{" "}
+                      {file.status === "processing" && (
+                        <span className="text-xs">
+                          (&rArr;{" "}
+                          <a
+                            className="text-xs text-gray-500 underline"
+                            href={
+                              "https://verifier.buildsimple.de/isrinformationoffice/web/index.html?tenant=PTA_PROD&locale=de&myjob=" +
+                              file.jobId
+                            }
+                            target="verifier"
+                          >
+                            Nachkontrolle
+                          </a>
+                          )
+                        </span>
+                      )}
                     </p>
-                    {file.status === "processing" && (
-                      <div className="w-full bg-gray-200 rounded-full h-2 mt-1">
-                        <div
-                          className="bg-blue-600 h-2 rounded-full transition-all duration-300"
-                          style={{ width: `50%` }}
-                        ></div>
-                        f
-                      </div>
-                    )}
                   </div>
                 </div>
                 <div className="flex items-center space-x-2 ml-4">
                   {file.status === "completed" && (
                     <button
+                      onClick={() => downloadResults([file])}
                       className="px-3 py-1 bg-green-600 text-white rounded hover:bg-green-700 flex items-center space-x-1 transition-colors"
-                      title="Download as CSV"
+                      title="Download as Excel"
                     >
                       <Download className="w-4 h-4" />
-                      <span>CSV</span>
+                      <span>Excel</span>
                     </button>
                   )}
                   {!file.status && file.id && (
                     <button
                       onClick={() => removeFile(file.id!)}
                       className="px-3 py-1 bg-red-600 text-white rounded hover:bg-red-700 transition-colors"
-                      disabled={processing}
+                      disabled={isProcessing}
                     >
-                      Remove
+                      Entfernen
                     </button>
                   )}
                 </div>
@@ -220,30 +303,34 @@ const FileProcessorApp: React.FC = () => {
       {areFilesCompleted && (
         <div className="mt-8 p-4 bg-green-50 rounded-lg">
           <h3 className="font-semibold text-green-800 mb-2">
-            Processing Complete!
+            Verarbeitung abgeschlossen!
           </h3>
           <p className="text-green-700">
-            {completedFilesCount} of {files.length} files processed
-            successfully. Click the CSV buttons above to download your results.
+            {completedFilesCount} VON {files.length} Dateien erfolgreich
+            verarbeitet. Klicken Sie auf die Excel-Schaltflächen oben, um Ihre
+            Ergebnisse herunterzuladen:
           </p>
           <div className="text-center">
             <button
-              onClick={() => downloadResults(completedFiles)}
-              disabled={processing || readyFilesCount === 0}
-              className="px-8 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center space-x-2 mx-auto transition-colors"
+              onClick={() =>
+                downloadResults(
+                  files.filter((f) => f.status === "completed"),
+                  true
+                )
+              }
+              disabled={isProcessing}
+              className="px-8 py-3 bg-blue-600 text-whit mt-4 rounded-lg hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center space-x-2 mx-auto transition-colors"
             >
-              {processing ? (
+              {isProcessing ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Processing...</span>
+                  <span>Dateien werden verbearbeitet...</span>
                 </>
               ) : (
                 <>
-                  <Upload className="w-5 h-5" />
-                  <span>
-                    Process {readyFilesCount} File
-                    {readyFilesCount !== 1 ? "s" : ""}
-                  </span>
+                  <Download className="w-4 h-4" />
+
+                  <span>Alle Ergebnisse in einer Excel-Datei</span>
                 </>
               )}
             </button>
@@ -272,27 +359,32 @@ const FileProcessorApp: React.FC = () => {
 
 export default FileProcessorApp;
 
-function toRow(file: FileObject, columnNames: string[]) {
+function toRow(
+  file: FileObject,
+  sheetNane: string,
+  columnNames: string[],
+  withFileName: boolean
+) {
   const nameCell = {
     v: file.file.name,
     t: "s",
-    s: { fill: { bgColor: { rgb: "DBDBDC" } } },
+    s: { fill: { fgColor: { rgb: "DCDCDC" } } },
   };
-
+  const dataValues = file.result?.[sheetNane]?.entities ?? {};
   const dataCells = columnNames.map((x) => {
-    const data = file.result?.[x] ?? { value: "", confidence: -1 };
-    const confidence = data.confidence ?? 0;
+    const data = dataValues[x] ?? { value: "", confidence: -1 };
+    const confidence = data.confidence ?? 1;
     const style =
       confidence < 0
-        ? { bgColor: { rgb: "1D1C1A" } }
+        ? { fill: { fgColor: { rgb: "1D1C1A" } } }
         : confidence < 0.9
-        ? { bgColor: { rgb: "FFA4A9" } }
+        ? { fill: { fgColor: { rgb: "FFA4A9" } } }
         : confidence < 0.97
-        ? { bgColor: { rgb: "F6F3A9" } }
+        ? { fill: { fgColor: { rgb: "F6F3A9" } } }
         : {};
 
     return { v: data.value, t: "s", s: style };
   });
 
-  return [nameCell, ...dataCells];
+  return withFileName ? [nameCell, ...dataCells] : dataCells;
 }

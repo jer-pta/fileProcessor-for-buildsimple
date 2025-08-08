@@ -1,4 +1,4 @@
-import { UploadResponse, StatusResponse } from "./frontendTypes";
+import { UploadResponse, StatusResponse } from "./backendSharedTypes";
 
 // API Client
 export class ApiClient {
@@ -8,8 +8,13 @@ export class ApiClient {
     this.baseUrl = baseUrl;
   }
 
-  private async handleResponse<T>(response: Response): Promise<T> {
+  private async handleResponse<T>(
+    response: Response,
+    errorValue?: T
+  ): Promise<T> {
     if (!response.ok) {
+      if (errorValue) return errorValue;
+
       const errorData = await response
         .json()
         .catch(() => ({ error: "Network error" }));
@@ -31,7 +36,21 @@ export class ApiClient {
   }
 
   async getJobStatus$(jobId: string): Promise<StatusResponse> {
-    const response = await fetch(`${this.baseUrl}/status/${jobId}`);
-    return this.handleResponse<StatusResponse>(response);
+    const errorValue = {
+      status: "failed",
+      jobId,
+      createdAt: new Date().toISOString(),
+      progress: {
+        status: "failed",
+        error: "Unerwarteter Serverfehler",
+      },
+    } as StatusResponse;
+    try {
+      const response = await fetch(`${this.baseUrl}/status/${jobId}`);
+      return this.handleResponse<StatusResponse>(response, errorValue);
+    } catch (error) {
+      console.error(error);
+      return errorValue;
+    }
   }
 }

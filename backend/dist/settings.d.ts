@@ -1,8 +1,18 @@
-export declare const settings: {
-    readonly buildsimpleBaseUrl: string | undefined;
-    readonly customerId: string | undefined;
-    readonly apiKey: string | undefined;
-    readonly profileId: string | undefined;
-    readonly modelId: string | undefined;
+export declare const oauthSettings: {
+    readonly baseUrl: string;
+    readonly classId: string;
+    readonly clientSecret: string;
+    readonly authorization: string;
+};
+export declare const pipelineSettings: {
+    readonly pipelineName: string;
+    readonly baseUrl: string;
+    readonly applicationName: string;
+    readonly profile: string;
+};
+export declare const env: {
+    readonly env: string;
+    readonly isDev: boolean;
+    readonly isProd: boolean;
 };
 //# sourceMappingURL=settings.d.ts.map

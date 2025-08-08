@@ -1,6 +1,6 @@
 import { ApiClient } from "./apiClient";
 import { broadcast } from "./eventBus";
-import { FileObject } from "./frontendTypes";
+import { FileObject } from "./types";
 
 // API Client
 export class DataService {
@@ -31,7 +31,10 @@ export class DataService {
         file.error = progress.error;
         break;
       case "processing":
-        file.status = "processing";
+        if (file.status !== "processing") {
+          file.status = "processing";
+          broadcast("JobRunning", file);
+        }
         this.schedulePolling(file);
         break;
 

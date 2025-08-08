@@ -1,20 +1,5 @@
 export type JobStatus = "processing" | "completed" | "failed";
 // Types
-export interface FileObject {
-  id?: string;
-  file: File;
-  name: string;
-  status?: JobStatus;
-  jobId?: string;
-  result?: ProcessedResult;
-  error?: string;
-}
-// interface ApiResponse<T = any> {
-//   success: boolean;
-//   data?: T;
-//   error?: string;
-// }
-
 export interface UploadResponse {
   jobId: string;
   message: string;
@@ -33,6 +18,10 @@ export interface UploadInfo {
   uploadId: string;
 }
 
+export interface EntityGroup {
+  entities: Record<string, DataField>;
+}
+
 export interface DataField {
   isValid: boolean;
   confidence: null;
@@ -40,7 +29,7 @@ export interface DataField {
   normalizedValue: string;
 }
 
-export type ProcessedResult = Record<string, DataField>;
+export type ProcessedResult = Record<string, EntityGroup>;
 
 export type ProgressInfo =
   | {
@@ -49,7 +38,6 @@ export type ProgressInfo =
   | {
       status: "completed";
       result: ProcessedResult;
-      completedAt: string;
     }
   | {
       status: "failed";

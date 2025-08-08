@@ -1,58 +1,118 @@
-export type JobStatus = "processing" | "completed" | "failed";
-// Types
-export interface FileObject {
-  id: string;
-  file: File;
-  name: string;
-  status?: JobStatus;
-  progress: number;
-  jobId: string | null;
-  result: ProcessedResult | null;
-  error?: string;
-}
-// interface ApiResponse<T = any> {
-//   success: boolean;
-//   data?: T;
-//   error?: string;
-// }
+import { EntityGroup, JobStatus, ProgressInfo } from "./sharedTypesypes";
 
-export interface UploadResponse {
-  jobId: string;
-  message: string;
-  filename: string;
-}
-
-export interface StatusResponse {
-  jobId: string;
-  status: JobStatus;
-  filename: string;
-  createdAt: string;
-  progress: ProgressInfo;
-}
-export interface UploadInfo {
-  uploadUrl: string;
-  uploadId: string;
+export interface PipelineExecutionStatus {
+  executionId: string;
+  businessKey: string;
+  profileName: string;
+  pipelineName: string;
+  pipelineVersion: number;
+  status:
+    | "REQUESTED"
+    | "PROCESSING"
+    | "SPLITTING"
+    | "VERIFICATION"
+    | "PROCESSING_DOCUMENTS"
+    | "FINISHED"
+    | "MARKED_FOR_DELETION"
+    | "TERMINATED";
+  inputChannel: string;
+  processingResults: string[];
+  fileName: string;
+  fileContentType: string;
+  fileSize: number;
+  fileUploadedAt: Date;
+  fileUploadedBy: string;
+  confidence: number;
+  numPages: number;
+  numDocuments: number;
+  deletionDate: Date;
+  splitAt: Date;
+  verifiedAt: Date;
+  verifiedBy: string;
+  documents: DocumentStatus[];
 }
 
-export interface DataField {
-  isValid: boolean;
-  confidence: null;
+export interface DocumentStatus {
+  documentId: string;
+  status: string;
+  processingResult: string;
+  numPages: number;
+  pages: PageStatus[];
+  markedForDeletionAt?: Date;
+  markedForDeletionBy?: string;
+}
+
+export interface PageStatus {
+  pageNumber: number;
+  confidence: number;
+}
+
+export interface PipelineExecutionResult {
+  executionId: string;
+  documentId: string;
+  pipelineName: string;
+  businessKey: string;
+  status: string;
+  processingResult: "SUCCEEDED" | "DISCARDED" | "FAILED" | "EXPIRED";
+
+  numPages: number;
+  pages: Page[];
+  fileName: string;
+  fileContentType: string;
+  documentName: string;
+  extractedAt: Date;
+  extraction: Extraction;
+}
+
+export interface Extraction {
+  modelName: string;
+  modelVersion: string;
+  entityGroups: Record<string, EntityGroup>;
+  entityGroupTables: EntityGroupTables;
+}
+
+export interface EntityGroupTables {
+  positionen: Positionen;
+}
+
+export interface Positionen {
+  rows: Row[];
+}
+
+export interface Row {
+  entities: RowEntities;
+}
+
+export interface RowEntities {
+  positionen_beschreibung: RechnungsdatenRechnungsdatum;
+  positionen_gesamtpreisNetto: PositionenGesamtpreisNetto;
+}
+
+export interface RechnungsdatenRechnungsdatum {
   value: string;
-  normalizedValue: string;
+  rawValue: string;
+  confidence: number;
+  valid: boolean;
+  location: Location;
+  alternatives?: RechnungsdatenRechnungsdatum[];
 }
 
-export type ProcessedResult = Record<string, DataField>;
+export interface Location {
+  page: number;
+  left: number;
+  right: number;
+  upper: number;
+  lower: number;
+}
 
-export type ProgressInfo =
-  | {
-      status: "processing";
-    }
-  | {
-      status: "completed";
-      result: ProcessedResult;
-      completedAt: string;
-    }
-  | {
-      status: "failed";
-      error: string;
-    };
+export interface PositionenGesamtpreisNetto {
+  value: number;
+  rawValue: string;
+  confidence: number;
+  valid: boolean;
+  location: Location;
+}
+
+export interface Page {
+  pageNumber: number;
+}
