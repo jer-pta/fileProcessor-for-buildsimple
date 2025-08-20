@@ -62,6 +62,11 @@ async function checkProgress$(jobId) {
         const result = await getResult$(jobId, docId);
         return result;
     }
+    else if (status === "VERIFICATION") {
+        return {
+            status: "verification",
+        };
+    }
     else {
         return {
             status: "processing",

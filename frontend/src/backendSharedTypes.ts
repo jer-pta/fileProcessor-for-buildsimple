@@ -1,4 +1,4 @@
-export type JobStatus = "processing" | "completed" | "failed";
+export type JobStatus = "processing" | "verification" | "completed" | "failed";
 // Types
 export interface UploadResponse {
   jobId: string;

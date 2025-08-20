@@ -6,6 +6,7 @@ import {
   XCircle,
   Download,
   Loader2,
+  ExternalLink,
 } from "lucide-react";
 import { GlobslState } from "./globalState";
 import { FileObject } from "./types";
@@ -145,6 +146,8 @@ const FileProcessorApp: React.FC = () => {
       // case 'uploading': return 'Uploading...';
       case "processing":
         return `Datei wird verarbeitet...`;
+      case "verification":
+        return `Datei bereit zur manuellen Kontrolle`;
       case "completed":
         return "Abgeschlossen";
       case "failed":
@@ -253,26 +256,23 @@ const FileProcessorApp: React.FC = () => {
                     </p>
                     <p className="text-sm text-gray-500">
                       {getStatusText(file)}{" "}
-                      {file.status === "processing" && (
-                        <span className="text-xs">
-                          (&rArr;{" "}
-                          <a
-                            className="text-xs text-gray-500 underline"
-                            href={
-                              "https://verifier.buildsimple.de/isrinformationoffice/web/index.html?tenant=PTA_PROD&locale=de&myjob=" +
-                              file.jobId
-                            }
-                            target="verifier"
-                          >
-                            Nachkontrolle
-                          </a>
-                          )
-                        </span>
-                      )}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center space-x-2 ml-4">
+                  {file.status === "verification" && (
+                    <a
+                      className="px-4 py-2 text-black-100 no-underline bg-gray-500 rounded hover:bg-gray-600 flex items-center transtion"
+                      href={
+                        "https://verifier.buildsimple.de/isrinformationoffice/web/index.html?tenant=PTA_PROD&locale=de&myjob=" +
+                        file.jobId
+                      }
+                      target="verifier"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      <span>&nbsp;Kontrolle</span>
+                    </a>
+                  )}
                   {file.status === "completed" && (
                     <button
                       onClick={() => downloadResults([file])}

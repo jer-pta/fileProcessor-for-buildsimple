@@ -1,4 +1,4 @@
-export type JobStatus = "processing" | "completed" | "failed";
+export type JobStatus = "processing" | "verification" | "completed" | "failed";
 export interface UploadResponse {
     jobId: string;
     message: string;
@@ -26,7 +26,7 @@ export interface DataField {
 }
 export type ProcessedResult = Record<string, EntityGroup>;
 export type ProgressInfo = {
-    status: "processing";
+    status: "processing" | "verification";
 } | {
     status: "completed";
     result: ProcessedResult;

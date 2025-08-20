@@ -71,6 +71,10 @@ export async function checkProgress$(jobId: string): Promise<ProgressInfo> {
     const docId = documents[0]?.documentId;
     const result = await getResult$(jobId, docId);
     return result;
+  } else if (status === "VERIFICATION") {
+    return {
+      status: "verification",
+    };
   } else {
     return {
       status: "processing",
